@@ -1,18 +1,31 @@
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from app.models import DailyCheckin
 
 
-def ranking_sort_key(row: dict[str, Any]) -> tuple[int, int, str]:
-    return (-row["valid_days"], -row["total_points"], row["student_id"])
+def ranking_sort_key(row: dict[str, Any]) -> tuple[int, int, float, str]:
+    reached_at = row.get("score_reached_at")
+    reached_timestamp = (
+        reached_at.timestamp()
+        if isinstance(reached_at, datetime)
+        else float("inf")
+    )
+    return (
+        -row["valid_days"],
+        -row["total_points"],
+        reached_timestamp,
+        row["student_id"],
+    )
 
 
 def build_ranking_rows(checkins: list[DailyCheckin]) -> list[dict[str, Any]]:
     grouped: dict[str, dict[str, Any]] = {}
     valid_dates_by_student: dict[str, set[date]] = {}
+    checkins_by_student: dict[str, list[DailyCheckin]] = {}
 
     for checkin in checkins:
+        checkins_by_student.setdefault(checkin.student_id, []).append(checkin)
         row = grouped.setdefault(
             checkin.student_id,
             {
@@ -31,6 +44,7 @@ def build_ranking_rows(checkins: list[DailyCheckin]) -> list[dict[str, Any]]:
                 "speaking_count": 0,
                 "running_count": 0,
                 "last_updated_at": None,
+                "score_reached_at": None,
             },
         )
         row["name"] = checkin.name
@@ -50,8 +64,18 @@ def build_ranking_rows(checkins: list[DailyCheckin]) -> list[dict[str, Any]]:
     for student_id, valid_dates in valid_dates_by_student.items():
         grouped[student_id]["consecutive_days"] = count_latest_streak(valid_dates)
 
-    for row in grouped.values():
+    for student_id, row in grouped.items():
         row["total_volume"] = round(row["total_volume"], 4)
+        running_total = 0
+        ordered_checkins = sorted(
+            checkins_by_student[student_id],
+            key=lambda checkin: (checkin.checkin_date, checkin.first_submitted_at),
+        )
+        for checkin in ordered_checkins:
+            running_total += checkin.total_points
+            if running_total >= row["total_points"]:
+                row["score_reached_at"] = checkin.updated_at or checkin.first_submitted_at
+                break
     return list(grouped.values())
 
 
